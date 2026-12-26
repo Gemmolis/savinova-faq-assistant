@@ -1,60 +1,56 @@
-# Публикация · REG.RU и Timeweb
+# Запуск и публикация
 
-План рассчитан на текущую схему с Nginx Proxy Manager (контейнер npm). Поддомен faq.savinova-ai.ru предложен для нового API. Если он занят, не перезаписывайте его. Согласуйте другое имя и замените адрес в deploy/reg-config.js, публичном faq-config.js и deploy/check.py. Проверьте адрес VPS в панели Timeweb. Секреты вводите только на своём компьютере или сервере.
+Сайт размещён на REG.RU. Python API работает как служба systemd на Ubuntu в Timeweb. Nginx Proxy Manager запущен отдельно в Docker и принимает HTTPS-запросы. Контейнеризация самого Python API для этого запуска не использовалась.
 
-## 1. До изменений
+## Локальная проверка OpenAI
 
-Сохраните копию текущего сайта вне публичного каталога на REG.RU. Проверьте память и диск на VPS. На последней проверке сервер имел всего 889 МБ ОЗУ и уже обслуживал несколько проектов. При нехватке ресурсов сначала увеличьте тариф или выделите отдельный сервер. Не удаляйте рабочие контейнеры. Убедитесь, что есть Docker Compose v2 с поддержкой --wait и контейнер npm. Пример входа с ранее использовавшимся IP из PowerShell после сверки адреса.
+После установки зависимостей через start.cmd остановите тестовый сервер и откройте новый PowerShell. Создайте .env из .env.example, если файла ещё нет. Укажите FAQ_OPENAI=1 и собственный OPENAI_API_KEY. Нужен доступ к Chat Completions и Embeddings. API тарифицируется. Ключ хранится только на стороне сервера.
 
-    ssh root@5.129.225.212
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.app:app --host 127.0.0.1 --port 8111
+```
 
-На сервере выполните
+GET /health показывает, удалось ли построить индекс. Проверяйте и поле mode у POST /chat. При рабочем индексе отдельный запрос всё равно может перейти на резервный поиск.
 
-    free -h
-    df -h /
-    docker compose version
-    docker ps --format "table {{.Names}}\\t{{.Status}}"
-    docker stats --no-stream --format "table {{.Name}}\\t{{.MemUsage}}"
-    exit
+## Схема развёртывания на VPS
 
-## 2. Загрузка серверной части
+1. Создайте служебного пользователя savinova-faq без интерактивного входа. Установите Python с поддержкой venv. На рабочем сервере использован Python 3.14.
+2. В /opt/savinova-faq перенесите backend, data, requirements.txt и test_faq.py. Создайте пустую папку public для StaticFiles. Создайте .venv и установите зависимости через .venv/bin/python -m pip install -r requirements.txt.
+3. Передайте .env отдельно. Владелец — служебный пользователь, права 600. Дайте ему доступ к чтению проекта и запуску Python. Запустите тесты с FAQ_OPENAI=0.
+4. Создайте /etc/systemd/system/savinova-faq.service по образцу ниже. Вместо BRIDGE_IP укажите адрес хоста, достижимый из контейнера прокси. Уточните адрес своей сети Docker. Ограничьте доступ к порту API на уровне сети.
 
-В PowerShell из папки с README.md. Если папка /opt/savinova-faq-1 уже есть, остановитесь и выберите новое имя во всех командах.
+```ini
+[Unit]
+Description=Savinova FAQ
+After=network-online.target docker.service
+Wants=network-online.target
 
-    tar -czf faq-server.tar.gz backend data deploy requirements.txt Dockerfile .dockerignore compose.yaml .env.example
-    scp .\faq-server.tar.gz root@5.129.225.212:/root/faq-server.tar.gz
-    ssh root@5.129.225.212
+[Service]
+User=savinova-faq
+Group=savinova-faq
+WorkingDirectory=/opt/savinova-faq
+ExecStart=/opt/savinova-faq/.venv/bin/python -m uvicorn backend.app:app --host BRIDGE_IP --port 8111 --workers 1 --limit-concurrency 8
+Restart=on-failure
+RestartSec=15
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+MemoryMax=256M
+CPUQuota=60%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077
 
-В SSH выполните блок
+[Install]
+WantedBy=multi-user.target
+```
 
-    mkdir -m 755 /opt/savinova-faq-1 && cd /opt/savinova-faq-1 && tar -xzf /root/faq-server.tar.gz && sh deploy/start.sh
+5. Выполните systemctl daemon-reload и systemctl enable --now savinova-faq. Проверьте systemctl status savinova-faq и доступность /health со стороны прокси.
+6. Направьте A-запись поддомена API на VPS. В Nginx Proxy Manager настройте Proxy Host на HTTP, адрес моста и порт 8111. Подключите сертификат и Force SSL. Проверьте ограничения нагрузки, бюджет провайдера и журналирование. Лимит приложения общий для процесса и сбрасывается при перезапуске.
+7. Для собственного сайта обновите allow_origins в backend/app.py. В копии public для хостинга задайте window.FAQ_ENDPOINT в faq-config.js равным полному адресу HTTPS с путём /chat. В репозитории используется относительный /chat для локального запуска.
+8. Сохраните прежний сайт. Разместите только содержимое публичного каталога со своими документами и фотографиями. В браузере проверьте ответ на вопрос о документах, переход к кейсу, вопрос о стоимости и режим ответа.
 
-Скрипт создаёт отдельную сеть savinova-faq-net и подключает к ней существующий npm без остановки. Новый контейнер доступен только внутри Docker, без публикации порта 8111. Если npm позже пересоздаётся, подключите его к сети повторно. Проверьте вывод health и docker stats --no-stream. Лимит контейнера 256 МБ — начальная настройка, которую нужно проверить под нагрузкой.
+## Обновление FAQ
 
-Для режима OpenAI откройте /opt/savinova-faq-1/.env через защищённый файловый менеджер SFTP. Впишите свой отдельный ключ, задайте FAQ_OPENAI=1, сохраните и в SSH из папки проекта выполните
-
-    chmod 600 .env
-    docker compose up -d --force-recreate --wait
-    docker compose exec -T savinova-faq python -c "import urllib.request;print(urllib.request.urlopen('http://localhost:8111/health').read())"
-
-Проверьте mode=openai. Для экономии сначала протестируйте local. Используйте лимиты API-проекта. При mode=degraded индекс OpenAI не создан. Проверьте доступность API у выбранного провайдера и ключ. Полный вывод окружения и ключи никому не отправляйте.
-
-## 3. HTTPS
-
-В панели, которая обслуживает DNS домена, добавьте только новую A-запись faq с проверенным IPv4 VPS. Основную запись сайта оставьте без изменений. После обновления DNS в Nginx Proxy Manager создайте Proxy Host для faq.savinova-ai.ru. Схема http, Forward Hostname savinova-faq, Forward Port 8111. В SSL запросите сертификат Let's Encrypt и включите Force SSL. В Advanced ограничьте размер тела запроса строкой client_max_body_size 8k; . Проверьте https://faq.savinova-ai.ru/health . На корне API допустим 404. Ошибка 502 обычно означает, что следует проверить контейнер и общую Docker-сеть.
-
-## 4. REG.RU
-
-Используйте только Savinova_AI_REG_RU.zip. В нём faq-config.js уже указывает на https://faq.savinova-ai.ru/chat. Сверьте изменения с актуальным сайтом. Сначала распакуйте в непубличном каталоге, затем перенесите содержимое в корень сайта с заменой согласованных файлов. Сохраните .htaccess и файлы подтверждения домена. Не оставляйте архивы, .env, README или служебные скрипты в открытом доступе. Проверьте, что загружается новая главная. Если используете кеш, обновите его.
-
-## 5. Контроль после запуска
-
-На Windows в папке исходников выполните
-
-    py -3.10 .\deploy\check.py
-
-Скрипт проверяет шесть страниц, адрес API, /health, CORS и один вопрос о цене. Включённый OpenAI может тарифицировать запрос. Дополнительно откройте сайт с телефона. Задайте вопрос о документах и уточните «А подробнее?». При подписи «Встроенный справочник» серверный ответ не подтверждён. Сохраните скриншоты для сдачи. Перед включением обработки реальных обращений проверьте текст уведомления о передаче вопроса провайдеру и настройки журналов.
-
-## Откат
-
-Восстановите изменённые файлы сайта из копии. Отключите только новый Proxy Host и уберите созданную для него запись faq, если она больше не нужна. На VPS в /opt/savinova-faq-1 выполните docker compose down. Существующие n8n, npm и RAG-бот не останавливайте.
+Сохраняйте резервные копии. Меняйте data/faqs.json и синхронизируйте public/faq-data.js. Последней должна оставаться карточка unknown. Новые темы для встроенного поиска добавляйте также в список public/faq.js. Перезапустите службу после изменения базы. При ошибке восстановите предыдущие файлы на обеих площадках и перезапустите службу.
