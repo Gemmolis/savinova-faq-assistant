@@ -1,0 +1,7 @@
+fastapi==0.141.1
+uvicorn==0.52.1
+faiss-cpu==1.16.1
+numpy>=2.2,<3
+openai==3.76.1
+python-dotenv==1.2.5
+httpx==0.28.1

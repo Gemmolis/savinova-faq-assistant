@@ -1,0 +1,42 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.log
+*.zip
+public/img/*cert*
+public/Savinova_CV.pdf
+
+# VS Code
+.vscode/
+
+# Archives and backups
+*.tar.gz
+*.bak
+*.old
+
+# Local maintenance scripts
+patch_price.py
+integrate.py
+faqs-server.json
+
+# System files
+Thumbs.db
+.DS_Store
+
+# Personal documentation
+FAQ_kit/
+*.md
+!README.md
+!DEPLOY.md
+!checks/RESULTS.md
+
+# Alternative deployment
+Dockerfile
+.dockerignore
+compose.yaml
+deploy/
+
+# Local utilities
+prepare.py
